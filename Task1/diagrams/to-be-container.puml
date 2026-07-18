@@ -1,0 +1,100 @@
+@startuml AdScale_TO_BE_C4_Container
+!include <C4/C4_Container>
+hide stereotype
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-диаграмма контейнеров -lu4 AdScale TO-BE (целевое состояние)
+
+Person(advertiser, "Рекламодатель", "Управляет кампаниями, бюджетами и отчетами")
+Person_Ext(endUser, "Пользователь сайта/приложения", "Просматривает рекламу и кликает")
+
+System_Ext(dspPartner, "DSP-партнёр", "Отправляет запросы ставок и получает ответы по OpenRTB")
+System_Ext(paymentGateway, "Платёжный шлюз", "Пополнение рекламных бюджетов")
+
+Boundary(adscale, "Платформа AdScale", "система") {
+    Container(edgeLb, "Балансировщик нагрузки", "L7 LB", "Балансировка внешнего трафика")
+    Container(apiGateway, "DSP API Gateway", "Envoy / NGINX", "Входной OpenRTB-контур: аутентификация, ограничение частоты, Circuit Breaker, трассировка")
+
+    Container(bidding, "Bidding Service", "C++ / Go", "RTB-аукцион, расчет ставки, выбор победителя, резервный ответ")
+    Container(adDelivery, "Delivery Service", "Node.js / Go", "HTML/JS-ответ и выдача рекламы")
+    Container(campaign, "Campaign Service", "Go / Java", "Кампании, ставки, таргетинги, статусы")
+    Container(finance, "Finance Service", "Go", "Балансы, списания, счета, сверка")
+    Container(eventCollector, "Event Collection Service", "Go / Python", "Приём показов, кликов и событий аукциона")
+    Container(stats, "Statistics Service", "Python / Go", "Оперативные агрегаты")
+    Container(analytics, "Analytics Service", "Python", "Отчеты, аналитика, витрины")
+    Container(adCabinetBff, "BFF рекламного кабинета", "Node.js", "API для рекламного кабинета, агрегация данных")
+
+    Container(redis, "Redis Cluster", "Redis", "Кеш кампаний, ставок, бюджетов и счётчиков лимитов")
+    Container(kafka, "Kafka Cluster", "Kafka", "Поток событий: клики, показы, аукционы, бюджеты")
+
+    ContainerDb(campaignDb, "Campaign DB", "PostgreSQL HA", "Кампании, ставки, таргетинги")
+    ContainerDb(financeDb, "Finance DB", "PostgreSQL HA", "Балансы, списания, счета")
+    ContainerDb(biddingDb, "Bidding DB", "PostgreSQL HA", "Служебное состояние, идемпотентность, ссылки на аудит")
+    ContainerDb(statsDb, "Statistics DB", "PostgreSQL HA", "Оперативные агрегаты")
+    ContainerDb(analyticsDb, "Analytics DB", "ClickHouse", "OLAP-события и отчеты")
+}
+
+Rel(dspPartner, edgeLb, "Запросы ставок", "HTTPS / OpenRTB")
+Rel(edgeLb, apiGateway, "Маршрутизирует", "HTTPS")
+Rel(apiGateway, bidding, "Запрос аукциона", "gRPC / HTTP2")
+
+Rel(bidding, redis, "Читает востребованные данные", "Протокол Redis")
+Rel(bidding, biddingDb, "Рабочее состояние и идемпотентность", "SQL/KV")
+Rel(bidding, kafka, "Публикует решение и команду резервирования бюджета", "Производитель Kafka")
+Rel(bidding, adDelivery, "Креатив победителя", "gRPC")
+Rel(adDelivery, endUser, "Рекламная разметка", "HTTPS")
+Rel(adDelivery, eventCollector, "Передаёт данные для ссылок отслеживания", "HTTP")
+Rel(endUser, eventCollector, "Отправляет событие показа или клика", "HTTPS / асинхронно")
+
+Rel(eventCollector, kafka, "Публикует показы и клики", "Производитель Kafka")
+Rel(stats, kafka, "Читает операционные события", "Потребитель Kafka")
+Rel(analytics, kafka, "Читает аналитические события", "Потребитель Kafka")
+Rel(stats, statsDb, "Пишет агрегаты", "SQL")
+Rel(analytics, analyticsDb, "Пишет OLAP-факты", "Нативный протокол")
+
+Rel(advertiser, adCabinetBff, "Использует рекламный кабинет", "HTTPS")
+Rel(adCabinetBff, campaign, "CRUD кампаний", "gRPC / REST")
+Rel(adCabinetBff, finance, "Балансы и счета", "gRPC / REST")
+Rel(adCabinetBff, analytics, "Отчеты", "gRPC / REST")
+
+Rel(campaign, campaignDb, "Владеет данными кампаний", "SQL")
+Rel(campaign, kafka, "CampaignUpdated/BidChanged", "Производитель Kafka")
+Rel(campaign, redis, "Инвалидирует и обновляет модель чтения", "Redis / события")
+
+Rel(finance, financeDb, "Владеет финансовыми данными", "SQL")
+Rel(finance, paymentGateway, "Платежи", "HTTPS / REST")
+Rel(kafka, finance, "Передаёт команды резервирования, результаты аукциона, показы и клики", "Потребитель Kafka")
+Rel(finance, kafka, "Публикует результаты резервирования и списания", "Производитель Kafka")
+Rel(finance, redis, "Снимки бюджетов", "Redis / события")
+
+note right of bidding
+  **Критичный RTB-путь**
+  Нет тяжелых SQL-запросов
+  на каждый запрос ставки.
+  Используются Redis и локальная модель чтения.
+  Короткие таймауты и резервный ответ.
+  Решение Bidding <= 55 мс,
+  полный ответ DSP <= 80 мс.
+end note
+
+note bottom of kafka
+  **Разделение через события**
+  Клики, показы и аналитика
+  не блокируют RTB.
+  Группы потребителей Kafka
+  масштабируются независимо.
+end note
+
+note right of analyticsDb
+  **OLAP отделен от OLTP**
+  Тяжелые отчеты больше
+  не влияют на Bidding и Finance.
+end note
+
+legend right
+  **3 месяца:** шлюз + Bidding + Redis + Kafka + реплика чтения / запуск OLAP
+  **1 год:** 50 000 RPS, микросервисы, БД на сервис, готовность к мультирегиональности
+endlegend
+
+@enduml

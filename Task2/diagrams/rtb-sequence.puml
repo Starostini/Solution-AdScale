@@ -1,0 +1,45 @@
+@startuml AdScale_RTB_Sequence
+title Диаграмма последовательности - RTB-запрос через DSP Gateway и Bidding Service
+
+actor "DSP-партнёр" as DSP
+participant "DSP API Gateway" as GW
+participant "Bidding Service" as Bid
+database "Локальный кеш / Redis" as Cache
+queue "Kafka" as Kafka
+participant "Event Collection Service" as Collector
+actor "Пользователь сайта/приложения" as User
+
+== Критичный синхронный путь ==
+DSP -> GW: POST /openrtb/v2/bid\nBidRequest(request_id)
+GW -> GW: аутентификация, лимит частоты,\nrequest_id, бюджет времени
+GW -> Bid: GetBid(request)\ngRPC / HTTP2
+Bid -> Cache: активные кампании,\nставки, снимки бюджетов
+Cache --> Bid: модель чтения
+Bid -> Bid: таргетинг, оценка,\nрешение аукциона
+Bid --> GW: Bid / NoBid
+GW --> DSP: OpenRTB BidResponse
+
+== Неблокирующий асинхронный путь ==
+Bid -> Kafka: AuctionDecision\nBudgetReservationRequested
+DSP -> GW: WinNotice / LossNotice
+GW -> Collector: уведомление о результате аукциона
+User -> Collector: событие показа или клика
+Collector -> Kafka: AuctionWon / AuctionLost\nImpressionRecorded / ClickRecorded
+
+note right of GW
+Gateway не выполняет логику аукциона.
+Он отвечает только за пограничные функции:
+аутентификацию, лимиты, тайм-аут,
+Circuit Breaker и трассировку.
+Полный ответ DSP <= 80 мс.
+end note
+
+note right of Bid
+В критичном пути нет
+прямого чтения PostgreSQL.
+Используется локальная модель чтения
+и Redis.
+Тайм-аут решения <= 55 мс.
+end note
+
+@enduml

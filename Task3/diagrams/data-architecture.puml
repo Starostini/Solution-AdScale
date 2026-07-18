@@ -1,0 +1,68 @@
+@startuml AdScale_Data_Architecture
+!include <C4/C4_Container>
+hide stereotype
+
+LAYOUT_LEFT_RIGHT()
+
+title Архитектура данных - AdScale TO-BE
+
+Container(bidding, "Bidding Service", "Go/C++", "Решения RTB-аукциона")
+Container(campaign, "Campaign Service", "Go/Java", "Модель записи кампаний")
+Container(finance, "Finance Service", "Go", "Бюджеты, резервирования и списания")
+Container(eventCollector, "Event Collection", "Go/Python", "Приём кликов, показов и результатов аукциона")
+Container(stats, "Statistics Service", "Go/Python", "Оперативные агрегаты")
+Container(analytics, "Analytics Service", "Python", "Отчёты и OLAP")
+Container(cabinet, "BFF рекламного кабинета", "Node.js", "API рекламного кабинета")
+
+ContainerDb(campaignDb, "Campaign DB", "PostgreSQL HA", "Кампании, ставки и таргетинги")
+ContainerDb(financeDb, "Finance DB", "PostgreSQL HA", "Балансы, резервирования, списания и счета")
+ContainerDb(statsDb, "Statistics DB", "PostgreSQL HA", "Оперативные агрегаты")
+ContainerDb(analyticsDb, "Analytics DB", "ClickHouse", "Факты и отчёты")
+
+Container(redis, "Redis Cluster", "Redis", "Кеш кампаний, снимки бюджетов и счётчики лимитов")
+Container(kafka, "Kafka Cluster", "Kafka", "События аукционов, кликов, показов и бюджетов")
+Container(storage, "Объектное хранилище", "Совместимое с S3", "Долгосрочный архив событий и резервные копии")
+
+Rel(campaign, campaignDb, "Владеет данными", "SQL")
+Rel(finance, financeDb, "Владеет данными", "SQL")
+Rel(campaign, kafka, "CampaignUpdated/BidChanged", "Kafka")
+Rel(finance, kafka, "Результаты резервирования и списания", "Kafka")
+
+Rel(kafka, bidding, "Передаёт изменения кампаний и бюджетов", "Потребитель Kafka")
+Rel(bidding, redis, "Обновляет и читает востребованные данные", "Redis / локальный кеш")
+Rel(bidding, kafka, "Публикует решение и запрос резервирования", "Kafka")
+
+Rel(eventCollector, kafka, "Публикует показы, клики и результаты аукциона", "Kafka")
+Rel(kafka, stats, "Передаёт события", "Потребитель Kafka")
+Rel(kafka, analytics, "Передаёт события", "Потребитель Kafka")
+Rel(kafka, finance, "Передаёт события для резервирования и списания", "Потребитель Kafka")
+Rel(stats, statsDb, "Пишет агрегаты", "SQL")
+Rel(analytics, analyticsDb, "Пишет факты и отчёты", "Нативный протокол")
+
+Rel(kafka, storage, "Архивирует критичные события", "Пакетная выгрузка")
+Rel(cabinet, campaign, "Данные кампаний", "API")
+Rel(cabinet, finance, "Балансы и счета", "API")
+Rel(cabinet, analytics, "Отчёты", "API")
+
+note right of redis
+  **Модель чтения RTB**
+  активные кампании
+  ставки
+  таргетинги
+  снимки бюджетов
+end note
+
+note bottom of kafka
+  **Потоковая обработка событий**
+  отделяет запись событий от OLTP
+  поддерживает повторное чтение
+  и независимых потребителей
+end note
+
+note right of analyticsDb
+  **OLAP**
+  тяжёлые отчёты отделены
+  от транзакционной PostgreSQL
+end note
+
+@enduml

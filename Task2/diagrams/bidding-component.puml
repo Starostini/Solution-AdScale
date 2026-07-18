@@ -1,0 +1,38 @@
+@startuml AdScale_Bidding_Component
+!include <C4/C4_Component>
+hide stereotype
+
+title Компонентная диаграмма - Bidding Service
+
+Boundary(bidding, "Bidding Service", "контейнер") {
+    Component(api, "API ставок", "gRPC / HTTP2", "Принимает нормализованные запросы ставок")
+    Component(validator, "Валидатор запроса", "Go/C++", "Проверяет request_id, партнёра и обязательные поля")
+    Component(candidateSelector, "Выбор кандидатов", "Go/C++", "Выбирает активные кампании из модели чтения")
+    Component(targeting, "Проверка таргетинга", "Go/C++", "Применяет правила таргетинга")
+    Component(budgetGuard, "Контроль бюджета", "Go/C++", "Проверяет снимки бюджетов и темп расходования")
+    Component(scoring, "Расчёт оценки", "C++", "Рассчитывает оценку и цену ставки")
+    Component(fallback, "Резервное решение", "Go/C++", "Ответ без ставки и контролируемая деградация")
+    Component(eventPublisher, "Публикатор событий", "Производитель Kafka", "Публикует решение и телеметрию аукциона")
+    Component(metrics, "Метрики и трассировка", "OpenTelemetry", "Время ответа, ошибки, резервные ответы, возраст кеша")
+}
+
+Container(gateway, "DSP API Gateway", "Envoy / NGINX", "Входящий OpenRTB-трафик")
+Container(redis, "Redis / локальный кеш", "Redis + память процесса", "Модель чтения кампаний и бюджетов")
+Container(kafka, "Kafka", "Потоковая обработка", "События аукциона")
+
+Rel(gateway, api, "GetBid", "gRPC")
+Rel(api, validator, "Проверяет")
+Rel(validator, candidateSelector, "Корректный запрос")
+Rel(candidateSelector, redis, "Читает активные кампании", "Redis / память")
+Rel(candidateSelector, targeting, "Кандидаты")
+Rel(targeting, budgetGuard, "Подходящие кампании")
+Rel(budgetGuard, redis, "Читает снимки бюджетов", "Redis / память")
+Rel(budgetGuard, scoring, "Кандидаты с доступным бюджетом")
+Rel(scoring, fallback, "Решение или отсутствие кандидата")
+Rel(fallback, api, "Bid / NoBid")
+Rel(fallback, eventPublisher, "AuctionDecision")
+Rel(eventPublisher, kafka, "Публикует", "Kafka")
+Rel(api, metrics, "Записывает метрики запроса")
+Rel(fallback, metrics, "Записывает метрики решения")
+
+@enduml

@@ -1,0 +1,109 @@
+@startuml AdScale_AS_IS_C4_Container
+!include <C4/C4_Container>
+hide stereotype
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-диаграмма контейнеров - AdScale AS-IS
+
+' Акторы и внешние системы
+Person(advertiser, "Рекламодатель", "Управляет кампаниями, бюджетами и ставками через личный кабинет")
+Person_Ext(endUser, "Пользователь сайта/приложения", "Просматривает рекламу, кликает по баннерам")
+System_Ext(dspPartner, "DSP-партнёр", "Отправляет запросы ставок и получает ответы по OpenRTB")
+System_Ext(paymentGateway, "Платёжный шлюз", "Обработка пополнения рекламных бюджетов")
+
+' Монолит
+Boundary(monolith, "Монолит AdScale (C++ / Go / Python / Node.js)", "система") {
+    Container(adServer, "Ad Server", "C++ / Go", "Принимает HTTP-запросы, определяет пользователя, подбирает кандидатов")
+    Container(auctionEngine, "Auction Engine", "C++", "Взвешивание ставок, бизнес-правила, расчёт победителя")
+    Container(deliveryService, "Delivery Service", "Node.js", "Формирует HTML/JS-разметку и HTTP-ответ")
+
+    Container(statsService, "Statistics Service", "Python", "Прямая запись кликов и показов")
+    Container(financialService, "Financial Service", "Go", "Списание средств, счета, балансы")
+    Container(analyticsService, "Analytics Service", "Python", "Тяжёлые SQL-запросы по промышленной БД")
+    Container(adCabinet, "Кабинет рекламодателя", "Node.js + JavaScript", "Веб-интерфейс: кампании, бюджеты, отчётность")
+}
+
+' Единая БД
+ContainerDb(postgres, "PostgreSQL", "Один экземпляр", "Единая БД: кампании, ставки, события, финансы, аналитика")
+
+' Внешний контур
+Rel(dspPartner, adServer, "Запросы ставок и ответы", "HTTPS / OpenRTB")
+Rel(advertiser, adCabinet, "Управляет кампаниями и бюджетами", "HTTPS")
+Rel(endUser, deliveryService, "Просмотр рекламы и клики", "HTTPS")
+Rel(adCabinet, paymentGateway, "Пополнение бюджета", "HTTPS / REST")
+
+' Критичный RTB-путь
+Rel_D(adServer, auctionEngine, "Передаёт кандидатов", "Внутренний вызов")
+Rel_D(auctionEngine, deliveryService, "Передаёт победителя аукциона", "Внутренний вызов")
+Rel_D(deliveryService, statsService, "Регистрирует показы и клики", "Внутренний вызов")
+
+' Кабинет и внутренние вызовы
+Rel_R(adCabinet, financialService, "Управление финансами", "Внутренний вызов")
+Rel_R(adCabinet, analyticsService, "Запросы аналитики", "Внутренний вызов")
+
+' Связи с единой БД
+Rel_R(adServer, postgres, "Читает данные таргетинга", "JDBC / синхронно")
+Rel_R(auctionEngine, postgres, "Читает ставки и кампании", "JDBC / синхронно")
+Rel_R(statsService, postgres, "Прямая запись событий", "JDBC / прямая запись")
+Rel_R(financialService, postgres, "Транзакции и балансы", "JDBC")
+Rel_R(analyticsService, postgres, "Тяжелые аналитические запросы", "JDBC")
+Rel_R(adCabinet, postgres, "CRUD операций", "JDBC")
+
+' Настройка расположения
+Lay_D(adServer, auctionEngine)
+Lay_D(auctionEngine, deliveryService)
+Lay_D(deliveryService, statsService)
+Lay_R(statsService, postgres)
+Lay_R(adCabinet, financialService)
+Lay_R(financialService, analyticsService)
+Lay_D(adCabinet, statsService)
+
+note right of auctionEngine
+  **Критичное узкое место**
+  Auction Engine находится в критичном RTB-пути.
+  Синхронные SQL-запросы к PostgreSQL
+  увеличивают время ответа P95.
+  Общий предел аукциона: <= 100 мс.
+end note
+
+note right of postgres
+  **Единая точка отказа (SPOF)**
+  Одна инстанция PostgreSQL.
+  Нет высокой доступности и реплик чтения.
+  OLTP, события и аналитика конкурируют.
+end note
+
+note bottom of statsService
+  **Узкое место записи**
+  Клики и показы пишутся напрямую в PostgreSQL.
+  Нет Kafka, очередей и буферизации.
+  Запись конкурирует за ресурсы БД
+  с RTB и финансовыми транзакциями.
+end note
+
+note bottom of analyticsService
+  **OLAP в промышленной БД**
+  Тяжелые отчеты выполняются
+  рядом с RTB и финансовыми транзакциями.
+  Возможны блокировки и рост времени ответа.
+end note
+
+note bottom of dspPartner
+  **Текущие метрики и ограничения**
+  |= Метрика / ограничение |= Значение |
+  | Пиковая нагрузка | 15 000 RPS |
+  | Текущее время ответа P95 | 110–120 мс |
+  | Требование к аукциону | <= 100 мс |
+  | Требование новой DSP | полный ответ <= 80 мс |
+  | Новая DSP | +20% трафика, около 18 000 RPS |
+  | Работа в часы пик | периодические деградации |
+  | Запас по производительности | отсутствует |
+  | Кеш | отсутствует |
+  | Очереди | отсутствуют |
+  | Реплики чтения | отсутствуют |
+  | Контейнеризация | отсутствует |
+  | Деплой | ручной |
+end note
+
+@enduml

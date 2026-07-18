@@ -1,0 +1,71 @@
+@startuml AdScale_Event_Streaming
+title Потоковая обработка - топики Kafka и потребители AdScale
+
+left to right direction
+
+rectangle "Bidding Service" as Bidding
+rectangle "Event Collection Service" as Collector
+rectangle "Campaign Service" as Campaign
+rectangle "Finance Service" as Finance
+
+queue "adscale.auction.events" as AuctionTopic
+queue "adscale.impression.events" as ImpressionTopic
+queue "adscale.click.events" as ClickTopic
+queue "adscale.campaign.events" as CampaignTopic
+queue "adscale.budget.commands" as BudgetCommandTopic
+queue "adscale.budget.events" as BudgetTopic
+queue "adscale.dlq" as DLQ
+
+rectangle "Агрегатор статистики\nгруппа потребителей" as Stats
+database "Statistics DB" as StatsDb
+
+rectangle "Загрузчик аналитики\nгруппа потребителей" as Analytics
+database "ClickHouse" as ClickHouse
+
+rectangle "Обновление модели чтения Bidding\nгруппа потребителей" as ReadModel
+database "Redis Cluster" as Redis
+
+rectangle "Обработчик списаний Finance Service\nгруппа потребителей" as Charging
+database "Finance DB" as FinanceDb
+
+Bidding --> AuctionTopic : AuctionDecision
+Bidding --> BudgetCommandTopic : BudgetReservationRequested
+Collector --> AuctionTopic : AuctionWon\nAuctionLost
+Collector --> ImpressionTopic : ImpressionRecorded
+Collector --> ClickTopic : ClickRecorded
+Campaign --> CampaignTopic : CampaignUpdated\nBidChanged
+Finance --> BudgetTopic : BudgetReserved / BudgetReservationRejected\nBudgetCharged / BudgetReleased\nBudgetExhausted
+
+AuctionTopic --> Stats
+ImpressionTopic --> Stats
+ClickTopic --> Stats
+Stats --> StatsDb
+
+AuctionTopic --> Analytics
+ImpressionTopic --> Analytics
+ClickTopic --> Analytics
+BudgetTopic --> Analytics
+Analytics --> ClickHouse
+
+CampaignTopic --> ReadModel
+BudgetTopic --> ReadModel
+ReadModel --> Redis
+
+AuctionTopic --> Charging
+ImpressionTopic --> Charging
+ClickTopic --> Charging
+BudgetCommandTopic --> Charging
+Charging --> FinanceDb
+
+Stats --> DLQ : ошибка после повторных попыток
+Analytics --> DLQ : ошибка после повторных попыток
+ReadModel --> DLQ : ошибка после повторных попыток
+Charging --> DLQ : ошибка после повторных попыток
+
+note bottom of DLQ
+  DLQ контролируется:
+  размер, возраст старейшего сообщения,
+  причина ошибки.
+end note
+
+@enduml
